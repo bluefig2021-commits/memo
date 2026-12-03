@@ -76,6 +76,12 @@
     .page-btn { background: none; border: none; font-size: 16px; font-weight: 600; color: #0f172a; cursor: pointer; padding: 5px 10px; letter-spacing: -1px; transition: opacity 0.2s; }
     .page-btn:hover { opacity: 0.6; }
     .page-info { font-size: 11px; color: #aaa; letter-spacing: 2px; font-weight: bold; }
+
+    /* API 키 칸 (블러 / 클릭 복사 / 더블클릭 수정) */
+    .secret { background: #f3f3f4; border-radius: 8px; padding: 8px 12px; margin: 6px 0; min-height: 1.2em;
+      font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-all;
+      filter: blur(6px); cursor: copy; transition: filter .15s; }
+    .secret.editing { filter: none; cursor: text; }
   </style>
 </head>
 <body>
@@ -128,6 +134,7 @@
         <span data-cmd="quote">"</span>
         <span data-cmd="link">🔗</span>
         <span data-cmd="photo" title="사진 업로드">📷</span>
+        <span data-cmd="secret" title="API 키">🔑</span>
         <input type="file" id="filePick" accept="image/*" style="display:none;">
       </div>
       <div id="editor" class="editor-container" contenteditable="true" spellcheck="false"></div>
@@ -231,7 +238,8 @@
 
     const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     const cats = () => [...new Set([...(saved || DEFAULT_CATS), ...memos.map(m => m.category).filter(Boolean)])];
-    const toText = (html) => { const d = document.createElement('div'); d.innerHTML = html; return (d.textContent || "").trim(); };
+    // 키 칸(.secret)은 목록/검색에서 ••••••로 처리해서 실제 키가 노출되지 않게 함
+    const toText = (html) => { const d = document.createElement('div'); d.innerHTML = html; d.querySelectorAll('.secret').forEach(s => s.replaceWith('••••••')); return (d.textContent || "").trim(); };
     const firstImg = (html) => { const d = document.createElement('div'); d.innerHTML = html; const i = d.querySelector('img'); return i ? i.src : null; };
 
     function groupLabel(ts) {
@@ -375,6 +383,7 @@
     function openEditor(m, push = true) {
       editingId = m ? m.id : null;
       editor.innerHTML = m ? m.content : "";
+      cleanSecrets(); wrapKeys(editor); // 예전 글 속 키도 자동으로 키 칸으로 정리
       categoryInput.value = m ? (m.category || cats()[0]) : (filter !== "All" ? filter : cats()[0] || "Normal");
       $('delBtn').style.display = m ? "inline" : "none";
       listScreen.classList.remove('on'); editScreen.classList.add('on'); catWrap.style.display = "flex";
@@ -412,6 +421,75 @@
       pushNav(); render(); window.scrollTo({ top: 0 });
     });
 
+    /* ── API 키 칸 (블러 / 클릭 복사 / 더블클릭 수정) ── */
+    const KEY_RE = /(gsk_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{30,})/g;
+
+    function insertSecret(text) {
+      document.execCommand('insertHTML', false, `<pre class="secret">${text ? esc(text) : '<br>'}</pre><div><br></div>`);
+      if (!text) {
+        const el = [...editor.querySelectorAll('.secret')].find(s => !s.textContent.trim());
+        if (el) { const r = document.createRange(); r.selectNodeContents(el); r.collapse(true); const s = getSelection(); s.removeAllRanges(); s.addRange(r); }
+      }
+    }
+
+    // 본문 속 키 글자를 찾아서 자동으로 키 칸으로 감싸기
+    function wrapKeys(root) {
+      const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), nodes = [];
+      while (w.nextNode()) nodes.push(w.currentNode);
+      nodes.forEach(n => {
+        if (n.parentElement.closest('.secret')) return;
+        const t = n.nodeValue; KEY_RE.lastIndex = 0;
+        if (!KEY_RE.test(t)) return;
+        KEY_RE.lastIndex = 0;
+        const frag = document.createDocumentFragment(); let last = 0, m;
+        while ((m = KEY_RE.exec(t))) {
+          frag.append(t.slice(last, m.index));
+          const p = document.createElement('pre'); p.className = 'secret'; p.textContent = m[0];
+          frag.append(p); last = m.index + m[0].length;
+        }
+        frag.append(t.slice(last)); n.replaceWith(frag);
+      });
+    }
+    const cleanSecrets = () => editor.querySelectorAll('.secret.editing').forEach(s => s.classList.remove('editing'));
+
+    // 블러 상태에서 클릭 = 복사
+    const copyText = async (t) => {
+      try { await navigator.clipboard.writeText(t); }
+      catch {
+        const a = document.createElement('textarea'); a.value = t; a.style.cssText = 'position:fixed;opacity:0';
+        document.body.appendChild(a); a.select(); document.execCommand('copy'); a.remove();
+      }
+      statusMsg.innerText = "COPIED"; statusMsg.style.color = "#0f172a";
+      setTimeout(() => { statusMsg.innerText = ""; }, 1200);
+    };
+    // 한 번 누르면 복사, 빠르게 두 번 누르면 보이면서 수정 (PC/폰 둘 다)
+    let lastTap = 0;
+    editor.addEventListener('mousedown', (e) => {
+      const s = e.target.closest('.secret');
+      if (!s || s.classList.contains('editing')) return;
+      e.preventDefault();
+      const now = Date.now();
+      if (now - lastTap < 400) {
+        lastTap = 0;
+        editor.focus();
+        s.classList.add('editing');
+        const r = document.createRange(); r.selectNodeContents(s);
+        const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+        return;
+      }
+      lastTap = now;
+      copyText(s.textContent.trim());
+    });
+    // 에디터에서 포커스가 나가면 키 칸 다시 블러
+    editor.addEventListener('focusout', cleanSecrets);
+    // 커서가 칸 안에 있을 때만 보이기
+    document.addEventListener('selectionchange', () => {
+      const sel = getSelection(), n = sel.anchorNode;
+      const cur = (n && editor.contains(n)) ? (n.nodeType === 1 ? n : n.parentElement).closest('.secret') : null;
+      editor.querySelectorAll('.secret.editing').forEach(s => { if (s !== cur) s.classList.remove('editing'); });
+      if (cur) cur.classList.add('editing');
+    });
+
     /* 툴바 이벤트 */
     $('editScreen').querySelector('.toolbar').addEventListener('mousedown', (e) => {
       const s = e.target.closest('span[data-cmd]'); if (!s) return;
@@ -419,6 +497,7 @@
       const cmd = s.dataset.cmd;
       editor.focus();
 
+      if (cmd === 'secret') { insertSecret(''); return; }
       if (cmd === 'photo') {
         $('filePick').click();
       } else if (cmd === 'quote') {
@@ -457,6 +536,15 @@
     });
 
     editor.addEventListener('paste', (e) => {
+      // API 키만 붙여넣으면 바로 키 칸으로
+      const pasted = (e.clipboardData?.getData('text') || '').trim();
+      // 이미 키 칸 안에서 붙여넣는 중이면 글자만 그대로 넣기 (칸이 겹치지 않게)
+      const an = getSelection().anchorNode;
+      if (an && (an.nodeType === 1 ? an : an.parentElement).closest('.secret')) {
+        e.preventDefault(); document.execCommand('insertText', false, pasted); return;
+      }
+      if (pasted && new RegExp('^(' + KEY_RE.source + ')$').test(pasted)) { e.preventDefault(); insertSecret(pasted); return; }
+
       const items = e.clipboardData?.items || [];
       for (const item of items) {
         if (item.type.indexOf('image') !== -1) {
@@ -510,7 +598,7 @@
     }
 
     doneBtn.addEventListener('click', async () => {
-      hideBar();
+      hideBar(); wrapKeys(editor); cleanSecrets();
       const content = editor.innerHTML.trim();
       const category = categoryInput.value.trim() || cats()[0] || "Normal";
       const flash = (t, c) => { statusMsg.innerText = t; statusMsg.style.color = c; };
