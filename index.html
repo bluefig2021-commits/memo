@@ -78,10 +78,14 @@
     .page-info { font-size: 11px; color: #aaa; letter-spacing: 2px; font-weight: bold; }
 
     /* API 키 칸 (블러 / 클릭 복사 / 더블클릭 수정) */
-    .secret { background: #f3f3f4; border-radius: 8px; padding: 8px 12px; margin: 6px 0; min-height: 1.2em;
+    .secret-wrap { position: relative; margin: 8px 0; }
+    .secret { background: #f3f3f4; border-radius: 10px; padding: 12px 70px 12px 14px; margin: 0; min-height: 1.2em; outline: none;
       font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-all;
-      filter: blur(6px); cursor: copy; transition: filter .15s; }
-    .secret.editing { filter: none; cursor: text; }
+      filter: blur(6px); cursor: text; transition: filter .15s; }
+    .secret.editing { filter: none; }
+    .copy-btn { position: absolute; top: 8px; right: 8px; border: 1px solid #d5d5d8; background: #fff; color: #555; border-radius: 12px;
+      padding: 4px 12px; font-size: 12px; cursor: pointer; user-select: none; }
+    .copy-btn:hover { background: #0f172a; color: #fff; border-color: #0f172a; }
   </style>
 </head>
 <body>
@@ -239,7 +243,7 @@
     const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     const cats = () => [...new Set([...(saved || DEFAULT_CATS), ...memos.map(m => m.category).filter(Boolean)])];
     // 키 칸(.secret)은 목록/검색에서 ••••••로 처리해서 실제 키가 노출되지 않게 함
-    const toText = (html) => { const d = document.createElement('div'); d.innerHTML = html; d.querySelectorAll('.secret').forEach(s => s.replaceWith('••••••')); return (d.textContent || "").trim(); };
+    const toText = (html) => { const d = document.createElement('div'); d.innerHTML = html; d.querySelectorAll('.secret-wrap, .secret').forEach(s => { if (s.parentNode) s.replaceWith('••••••'); }); return (d.textContent || "").replace(KEY_RE, '••••••').trim(); };
     const firstImg = (html) => { const d = document.createElement('div'); d.innerHTML = html; const i = d.querySelector('img'); return i ? i.src : null; };
 
     function groupLabel(ts) {
@@ -424,8 +428,9 @@
     /* ── API 키 칸 (블러 / 클릭 복사 / 더블클릭 수정) ── */
     const KEY_RE = /(gsk_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{30,})/g;
 
+    const secretHTML = (t) => `<div class="secret-wrap" contenteditable="false"><pre class="secret" contenteditable="true">${t ? esc(t) : '<br>'}</pre><button type="button" class="copy-btn" contenteditable="false">복사</button></div>`;
     function insertSecret(text) {
-      document.execCommand('insertHTML', false, `<pre class="secret">${text ? esc(text) : '<br>'}</pre><div><br></div>`);
+      document.execCommand('insertHTML', false, secretHTML(text) + '<div><br></div>');
       if (!text) {
         const el = [...editor.querySelectorAll('.secret')].find(s => !s.textContent.trim());
         if (el) { const r = document.createRange(); r.selectNodeContents(el); r.collapse(true); const s = getSelection(); s.removeAllRanges(); s.addRange(r); }
@@ -434,6 +439,12 @@
 
     // 본문 속 키 글자를 찾아서 자동으로 키 칸으로 감싸기
     function wrapKeys(root) {
+      // 복사 버튼 없는 예전 칸이 있으면 새 구조로 바꾸기
+      root.querySelectorAll('.secret').forEach(p => {
+        if (p.closest('.secret-wrap')) return;
+        const tmp = document.createElement('div'); tmp.innerHTML = secretHTML(p.textContent.trim());
+        p.replaceWith(tmp.firstChild);
+      });
       const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), nodes = [];
       while (w.nextNode()) nodes.push(w.currentNode);
       nodes.forEach(n => {
@@ -444,13 +455,16 @@
         const frag = document.createDocumentFragment(); let last = 0, m;
         while ((m = KEY_RE.exec(t))) {
           frag.append(t.slice(last, m.index));
-          const p = document.createElement('pre'); p.className = 'secret'; p.textContent = m[0];
-          frag.append(p); last = m.index + m[0].length;
+          const tmp = document.createElement('div'); tmp.innerHTML = secretHTML(m[0]);
+          frag.append(tmp.firstChild); last = m.index + m[0].length;
         }
         frag.append(t.slice(last)); n.replaceWith(frag);
       });
     }
-    const cleanSecrets = () => editor.querySelectorAll('.secret.editing').forEach(s => s.classList.remove('editing'));
+    const cleanSecrets = () => {
+      editor.querySelectorAll('.secret.editing').forEach(s => s.classList.remove('editing'));
+      editor.querySelectorAll('.copy-btn').forEach(b => { b.textContent = '복사'; });
+    };
 
     // 블러 상태에서 클릭 = 복사
     const copyText = async (t) => {
@@ -462,23 +476,16 @@
       statusMsg.innerText = "COPIED"; statusMsg.style.color = "#0f172a";
       setTimeout(() => { statusMsg.innerText = ""; }, 1200);
     };
-    // 한 번 누르면 복사, 빠르게 두 번 누르면 보이면서 수정 (PC/폰 둘 다)
-    let lastTap = 0;
+    // 복사 버튼: 블러 상태 그대로, 키 전체를 한 번에 복사
     editor.addEventListener('mousedown', (e) => {
-      const s = e.target.closest('.secret');
-      if (!s || s.classList.contains('editing')) return;
-      e.preventDefault();
-      const now = Date.now();
-      if (now - lastTap < 400) {
-        lastTap = 0;
-        editor.focus();
-        s.classList.add('editing');
-        const r = document.createRange(); r.selectNodeContents(s);
-        const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
-        return;
-      }
-      lastTap = now;
+      if (e.target.closest('.copy-btn')) e.preventDefault(); // 포커스/선택 유지
+    });
+    editor.addEventListener('click', (e) => {
+      const b = e.target.closest('.copy-btn'); if (!b) return;
+      const s = b.closest('.secret-wrap').querySelector('.secret');
       copyText(s.textContent.trim());
+      b.textContent = '복사됨!';
+      setTimeout(() => { b.textContent = '복사'; }, 1200);
     });
     // 에디터에서 포커스가 나가면 키 칸 다시 블러
     editor.addEventListener('focusout', cleanSecrets);
